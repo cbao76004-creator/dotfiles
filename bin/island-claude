@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Chuột giữa vào dynamic island: mở Claude CLI trong ghostty.
+# Nếu cửa sổ Claude đã mở rồi thì chỉ focus sang nó (không mở thêm).
+cls=com.example.claude
+if hyprctl clients -j | jq -e --arg c "$cls" 'any(.[]; .class == $c)' >/dev/null; then
+    hyprctl dispatch "hl.dsp.focus({ window = \"class:$cls\" })" >/dev/null
+else
+    cd "$HOME" && exec ghostty --gtk-single-instance=false --class="$cls" -e "$HOME/.local/bin/claude"
+fi

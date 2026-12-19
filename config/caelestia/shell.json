@@ -1,0 +1,46 @@
+{
+    "appearance": {
+        "transparency": {
+            "enabled": true,
+            "base": 0.5,
+            "layers": 0.4
+        },
+        "anim": {
+            "durations": {
+                "scale": 0.6
+            }
+        }
+    },
+    "background": {
+        "desktopClock": {
+            "enabled": true,
+            "position": "bottom-right",
+            "scale": 1,
+            "shadow": {
+                "enabled": true
+            }
+        },
+        "visualiser": {
+            "autoHide": true,
+            "blur": true,
+            "enabled": true,
+            "centerGap": 0
+        },
+        "wallpaperEnabled": false
+    },
+    "border": {
+        "thickness": 0
+    },
+    "dashboard": {
+        "showOnHover": false
+    },
+    "services": {
+        "gpuType": "Nvidia",
+        "visualiserBars": 62,
+        "weatherLocation": "Your City",
+        "weatherUnits": "Celsius"
+    },
+    "general": {
+        "logo": "caelestia"
+    }
+}

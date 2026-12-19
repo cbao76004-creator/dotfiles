@@ -1,0 +1,42 @@
+#!/bin/sh
+# Gắn client_id/secret riêng (Google Cloud) cho remote rclone "gdrive", rồi đăng nhập lại.
+# Nhập ID/secret bằng hộp thoại zenity (secret không hiện ra màn hình, không lưu vào lịch sử shell).
+# Hoàn tác: cp ~/.config/rclone/rclone.conf.bak-client ~/.config/rclone/rclone.conf
+set -e
+CONF="$HOME/.config/rclone/rclone.conf"
+REMOTE=gdrive
+
+id=$(zenity --entry --title="rclone gdrive" --text="Client ID (…apps.googleusercontent.com):") || exit 1
+secret=$(zenity --password --title="rclone gdrive — Client secret") || exit 1
+id=$(printf %s "$id" | tr -d '[:space:]')
+secret=$(printf %s "$secret" | tr -d '[:space:]')
+case "$id" in *.apps.googleusercontent.com) ;; *) zenity --error --text="Client ID không đúng dạng"; exit 1 ;; esac
+[ -n "$secret" ] || { zenity --error --text="Thiếu client secret"; exit 1; }
+
+cp "$CONF" "$CONF.bak-client"
+# Chỉ sửa 2 dòng client_id / client_secret trong mục [gdrive]
+ID="$id" SECRET="$secret" python3 -I - "$CONF" "$REMOTE" <<'EOF'
+import os, sys, re
+path, remote = sys.argv[1], sys.argv[2]
+lines = open(path).read().split("\n")
+out, sec, done = [], None, set()
+for l in lines:
+    m = re.match(r"^\[(.+)\]\s*$", l)
+    if m:
+        if sec == remote:
+            for k in ("client_id", "client_secret"):
+                if k not in done: out.insert(len(out) - (1 if out and out[-1] == "" else 0), f"{k} = " + (os.environ["ID"] if k == "client_id" else os.environ["SECRET"]))
+        sec = m.group(1)
+    elif sec == remote:
+        for k, v in (("client_id", os.environ["ID"]), ("client_secret", os.environ["SECRET"])):
+            if re.match(rf"^{k}\s*=", l):
+                l = f"{k} = {v}"; done.add(k)
+    out.append(l)
+open(path, "w").write("\n".join(out))
+EOF
+chmod 600 "$CONF"
+
+notify-send -a "Google Drive" "rclone" "Đăng nhập lại you@example.com trong trình duyệt"
+# Token cũ gắn với client_id chung, phải xin token mới cho client mới
+rclone config reconnect "$REMOTE:" --auto-confirm
+rclone lsjson "$REMOTE:" --max-depth 1 >/dev/null && notify-send -a "Google Drive" "rclone" "Xong: đang dùng client_id riêng"

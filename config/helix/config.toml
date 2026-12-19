@@ -1,0 +1,13 @@
+[editor]
+soft-wrap.enable = true
+
+[editor.lsp]
+display-inlay-hints = true
+
+[editor.inline-diagnostics]
+cursor-line = "hint"
+
+# Tra từ Việt -> Anh cho vùng đang chọn (bôi đen hoặc chữ dưới con trỏ)
+[keys.normal.space]
+t = ':sh trans -no-ansi -b vi:en "%{selection}"'
+T = ':sh trans -no-ansi vi:en "%{selection}"'

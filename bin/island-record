@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Nút OBS trên dynamic island, điều khiển OBS qua WebSocket (obs-cmd).
+#   island-record toggle : OBS đang chạy -> bật/tắt quay; chưa chạy -> hiện thông báo, không làm gì
+#   island-record power  : OBS chưa chạy -> mở ẩn xuống khay; đang chạy -> (dừng quay nếu đang quay) rồi đóng OBS
+#   island-record status : in "<obs đang chạy 1|0> <đang quay 1|0> <số giây đã quay>"
+#   island-record settings          : in "<chiều cao output> <fps> <mic bật 1|0>", vd "1440 60 1"
+#   island-record set res 1440|1080|720 · set fps 30|60|120 · set mic 1|0
+#     OBS đang chạy -> đổi qua WebSocket (lưu luôn); OBS tắt -> sửa thẳng file cấu hình của OBS
+# Mật khẩu WebSocket đọc từ config của OBS, truyền qua biến môi trường (không lộ trên dòng lệnh / ps).
+cfg="$HOME/.config/obs-studio/plugin_config/obs-websocket/config.json"
+export OBS_WEBSOCKET_URL="obsws://localhost:$(jq -r .server_port "$cfg")/$(jq -r .server_password "$cfg")"
+
+running() { pgrep -x obs >/dev/null; }
+
+obsdir="$HOME/.config/obs-studio/basic"
+ini="$obsdir/profiles/Untitled/basic.ini"
+scenes="$obsdir/scenes/Untitled.json"
+mic="Mic/Aux"
+base_w=2560; base_h=1440   # canvas = màn hình DP-2
+
+# Đọc / sửa file cấu hình khi OBS tắt (OBS đang chạy sẽ ghi đè file lúc thoát, nên lúc đó không sửa file)
+offline() {
+    python3 -I - "$ini" "$scenes" "$@" <<'PY'
+import sys, json, re
+ini, scenes, cmd, *args = sys.argv[1:]
+lines = open(ini).read().split("\n")
+def get(sect, key):
+    cur = None
+    for l in lines:
+        if l.startswith("[") and l.endswith("]"): cur = l[1:-1]
+        elif cur == sect and l.startswith(key + "="): return l.split("=", 1)[1]
+    return None
+def put(sect, key, val):
+    cur, last = None, None
+    for i, l in enumerate(lines):
+        if l.startswith("[") and l.endswith("]"): cur = l[1:-1]
+        elif cur == sect:
+            if l.startswith(key + "="): lines[i] = f"{key}={val}"; return
+            if l.strip(): last = i
+    lines.insert(last + 1, f"{key}={val}")
+if cmd == "get":
+    h = get("Video", "OutputCY") or "1080"
+    t = get("Video", "FPSType") or "0"
+    if t == "0": fps = float((get("Video", "FPSCommon") or "30").split()[0])
+    elif t == "1": fps = float(get("Video", "FPSInt") or 30)
+    else: fps = float(get("Video", "FPSNum") or 30) / float(get("Video", "FPSDen") or 1)
+    d = json.load(open(scenes))
+    micon = 0 if d.get("AuxAudioDevice1", {}).get("muted") else 1
+    print(h, round(fps), micon)
+elif cmd == "res":
+    w = {"1440": 2560, "1080": 1920, "720": 1280}[args[0]]
+    put("Video", "OutputCX", w); put("Video", "OutputCY", args[0])
+    open(ini, "w").write("\n".join(lines))
+elif cmd == "fps":
+    put("Video", "FPSType", 2); put("Video", "FPSNum", args[0]); put("Video", "FPSDen", 1)
+    open(ini, "w").write("\n".join(lines))
+elif cmd == "mic":
+    d = json.load(open(scenes))
+    d.setdefault("AuxAudioDevice1", {})["muted"] = args[0] != "1"
+    json.dump(d, open(scenes, "w"), indent=4)
+PY
+}
+
+# Cài đặt hiện tại khi OBS đang chạy
+online_settings() {
+    local v h fps m
+    v=$(obs-cmd video-settings get 2>/dev/null) || return 1
+    h=$(sed -n 's/^ *Output Resolution: *[0-9]*x\([0-9]*\).*/\1/p' <<<"$v")
+    fps=$(sed -n 's/^ *FPS: *\([0-9]*\)\/\([0-9]*\).*/\1 \2/p' <<<"$v" | awk '{ printf "%d", ($2 > 0 ? $1 / $2 : $1) + 0.5 }')
+    m=$(obs-cmd audio status "$mic" 2>/dev/null | grep -q 'is: muted' && echo 0 || echo 1)
+    echo "${h:-0} ${fps:-0} $m"
+}
+
+# In "<1|0> <giây>" cho trạng thái quay
+rec_status() {
+    local out tc secs
+    out=$(obs-cmd recording status 2>/dev/null) || { echo "0 0"; return; }
+    grep -q 'Active: true' <<<"$out" || { echo "0 0"; return; }
+    tc=$(sed -n 's/^ *Timecode: *//p' <<<"$out")
+    # Timecode có thể là "HH:MM:SS.mmm" hoặc kiểu "1.5m" / "83.2s" / "1h2m3s" -> đổi ra giây
+    secs=$(awk -v t="$tc" 'BEGIN {
+        if (t ~ /:/) { n = split(t, a, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + a[i]; print int(s); exit }
+        s = 0
+        while (match(t, /^[0-9.]+(ms|µs|us|ns|d|h|m|s)/)) {
+            tok = substr(t, 1, RLENGTH); t = substr(t, RLENGTH + 1)
+            match(tok, /^[0-9.]+/); v = substr(tok, 1, RLENGTH); u = substr(tok, RLENGTH + 1)
+            if (u == "d") s += v * 86400; else if (u == "h") s += v * 3600; else if (u == "m") s += v * 60
+            else if (u == "s") s += v; else if (u == "ms") s += v / 1000
+        }
+        print int(s)
+    }')
+    echo "1 ${secs:-0}"
+}
+
+case "$1" in
+toggle)
+    if running; then
+        obs-cmd recording toggle >/dev/null
+    else
+        notify-send -a "OBS" -i com.obsproject.Studio "OBS is not running" \
+            "Turn on OBS from the island first, then press Record."
+        exit 1
+    fi
+    ;;
+power)
+    if running; then
+        # Đang quay thì dừng trước để file được ghi xong, rồi mới đóng
+        if [ "$(rec_status | cut -d' ' -f1)" = 1 ]; then
+            obs-cmd recording stop >/dev/null
+            for _ in $(seq 1 20); do [ "$(rec_status | cut -d' ' -f1)" = 0 ] && break; sleep 0.5; done
+        fi
+        pkill -TERM -x obs
+    else
+        cd "$HOME" && setsid -f obs --minimize-to-tray >/dev/null 2>&1
+    fi
+    ;;
+status)
+    running || { echo "0 0 0"; exit 0; }
+    echo "1 $(rec_status)"
+    ;;
+settings)
+    if running; then online_settings || offline get; else offline get; fi
+    ;;
+set)
+    what="$2"; val="$3"
+    case "$what:$val" in
+        res:1440|res:1080|res:720|fps:30|fps:60|fps:120|mic:0|mic:1) ;;
+        *) echo "usage: island-record set res 1440|1080|720 | fps 30|60|120 | mic 1|0" >&2; exit 1 ;;
+    esac
+    if running; then
+        # Đang quay thì OBS không cho đổi độ phân giải / fps
+        if [ "$what" != mic ] && [ "$(rec_status | cut -d' ' -f1)" = 1 ]; then
+            notify-send -a "OBS" -i com.obsproject.Studio "Can't change while recording" "Stop recording first."
+            exit 1
+        fi
+        case "$what" in
+            res) w=$(( val * 16 / 9 ))
+                 obs-cmd video-settings set --base-width $base_w --base-height $base_h --output-width $w --output-height "$val" >/dev/null ;;
+            fps) obs-cmd video-settings set --fps-num "$val" --fps-den 1 >/dev/null ;;
+            mic) [ "$val" = 1 ] && obs-cmd audio unmute "$mic" >/dev/null || obs-cmd audio mute "$mic" >/dev/null ;;
+        esac
+    else
+        offline "$what" "$val"
+    fi
+    ;;
+*)
+    echo "usage: island-record toggle|power|status|settings|set" >&2; exit 1 ;;
+esac

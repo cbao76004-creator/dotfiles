@@ -1,0 +1,9 @@
+selected_tab: thermals_page
+selected_gpu: 10DE:2D04-1462:5362-0000:0b:00.0
+stats_poll_interval_ms: 500
+gpus: {}
+theme: automatic
+color_scheme: Auto
+window_size:
+  width: 2452
+  height: 1376

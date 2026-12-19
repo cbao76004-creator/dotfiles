@@ -1,0 +1,10 @@
+#!/bin/sh
+# Shift+Print (bind trong ~/.config/caelestia/hypr-user.lua):
+# chụp toàn màn hình đang focus -> tự lưu ~/Pictures/Camera + copy vào clipboard + thông báo.
+dir="$(xdg-user-dir PICTURES)/Camera"
+mkdir -p "$dir"
+f="$dir/Screenshot_$(date +%Y-%m-%d_%H-%M-%S).png"
+mon=$(hyprctl monitors -j | python3 -I -c 'import json,sys; print(next(m["name"] for m in json.load(sys.stdin) if m["focused"]))')
+grim -o "$mon" "$f" || exit 1
+wl-copy --type image/png < "$f"
+notify-send -a caelestia-cli -i "$f" "Screenshot saved" "$f"

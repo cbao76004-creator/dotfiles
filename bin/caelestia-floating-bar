@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Chép Caelestia shell sang ~/.config/quickshell/caelestia rồi vá để thanh bar
+thành dạng "đảo" nổi, không dính vào mép màn hình.
+
+Chạy lại sau mỗi lần update caelestia-shell:   caelestia-floating-bar
+Bỏ bản vá, về lại bar gốc:                     caelestia-floating-bar --remove
+(sau đó: caelestia shell -r -d)
+"""
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+GAP = 10  # khoảng cách từ bar tới mép màn hình (px)
+
+SRC = Path("/etc/xdg/quickshell/caelestia")
+DST = Path.home() / ".config/quickshell/caelestia"
+MARK = DST / ".floating-bar-patch"
+
+
+def patch(rel, edits):
+    p = DST / rel
+    s = p.read_text()
+    for old, new in edits:
+        if s.count(old) != 1:
+            sys.exit(f"Không vá được {rel}: tìm thấy {s.count(old)} chỗ khớp cho:\n{old}\n"
+                     "Có thể Caelestia đã đổi code, cần sửa lại script.")
+        s = s.replace(old, new)
+    p.write_text(s)
+
+
+def main():
+    if "--remove" in sys.argv:
+        if MARK.exists():
+            shutil.rmtree(DST)
+            print("Đã xoá bản vá. Chạy: caelestia shell -r -d")
+        else:
+            print("Không có bản vá nào.")
+        return
+
+    if DST.exists() and not MARK.exists():
+        sys.exit(f"{DST} đã có sẵn và không phải do script này tạo, không dám ghi đè.")
+
+    # Bản cũ có thể chứa vá tay khác (Visualiser.qml, areapicker/Picker.qml):
+    # cất sang thư mục backup thay vì xoá, để chép/vá lại sau khi cập nhật.
+    if DST.exists():
+        import time
+        bak = DST.with_name(DST.name + ".bak-" + time.strftime("%Y%m%d-%H%M%S"))
+        shutil.move(DST, bak)
+        print(f"Bản cũ cất ở {bak}. Vá tay cần làm lại: diff -ru {SRC} {bak}")
+    shutil.copytree(SRC, DST, symlinks=True)
+
+    patch("modules/bar/BarWrapper.qml", [
+        ("    property bool isHovered\n",
+         f"    property bool isHovered\n    readonly property int floatGap: {GAP} // floating bar\n"),
+        ("? contentWidth : Config.border.thickness",
+         "? contentWidth + floatGap : Config.border.thickness"),
+        ("root.implicitWidth: root.contentWidth\n",
+         "root.implicitWidth: root.contentWidth + root.floatGap\n"),
+        ("(content.item as Bar)?.checkPopout(y);",
+         "(content.item as Bar)?.checkPopout(y - floatGap);"),
+        ("(content.item as Bar)?.handleWheel(y, angleDelta);",
+         "(content.item as Bar)?.handleWheel(y - floatGap, angleDelta);"),
+        ("        anchors.right: parent.right\n",
+         "        anchors.right: parent.right\n"
+         "        anchors.topMargin: root.floatGap\n"
+         "        anchors.bottomMargin: root.floatGap\n"),
+    ])
+
+    patch("modules/drawers/ContentWindow.qml", [
+        ("        BlobInvertedRect {\n",
+         "        BlobInvertedRect {\n            id: frameBlob\n"),
+        ("radius: Config.border.rounding * root.roundingScale\n",
+         "radius: root.borderThickness > 0 ? Config.border.rounding * root.roundingScale : 0\n"),
+        ("borderLeft: bar.implicitWidth - anchors.margins - root.sdfBorderOffset",
+         "borderLeft: root.borderThickness - anchors.margins - root.sdfBorderOffset"),
+        ("        PanelBg {\n            id: dashBg\n",
+         "        // Nền thanh bar dạng đảo (floating bar). Nhóm riêng để không bị\n"
+         "        // làm mềm nhập vào khung viền ngoài mép màn hình.\n"
+         "        BlobGroup {\n"
+         "            id: barGroup\n"
+         "            color: root.surfaceColour\n"
+         "            smoothing: root.contentItem.Config.border.smoothing\n"
+         "        }\n\n"
+         "        BlobRect {\n"
+         "            id: barBlob\n"
+         "            group: barGroup\n"
+         "            visible: bar.implicitWidth > bar.floatGap\n"
+         "            x: bar.implicitWidth - bar.contentWidth\n"
+         "            y: bar.floatGap\n"
+         "            implicitWidth: bar.contentWidth\n"
+         "            implicitHeight: root.height - bar.floatGap * 2\n"
+         "            radius: Tokens.rounding.extraLarge\n"
+         "        }\n\n"
+         "        PanelBg {\n            id: dashBg\n"),
+    ])
+
+    patch("modules/bar/popouts/ClipWrapper.qml", [
+        ("const off = content.currentCenter - borderThickness",
+         f"const off = content.currentCenter + {GAP} - borderThickness"),
+    ])
+
+    ver = subprocess.run(["pacman", "-Q", "caelestia-shell"], capture_output=True, text=True).stdout.strip()
+    MARK.write_text(ver + "\n")
+    print(f"Đã vá ({ver}). Chạy: caelestia shell -r -d")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,67 @@
+#!/bin/sh
+# Chạy nền từ ~/.config/caelestia/hypr-user.lua, kiểm tra mỗi INTERVAL giây:
+#  1. Đang chơi game (GAMES)  -> tắt hình nền động (mpvpaper) để giải phóng VRAM,
+#                                thoát game -> bật lại (wall restore).
+#  2. Vừa mở launcher (LAUNCHERS) -> đóng cửa sổ Steam xuống khay hệ thống
+#                                (Steam VẪN chạy, vì launcher chạy qua Steam).
+#
+# Tên process = tên file chạy, cắt còn 15 ký tự đầu (xem bằng: ps -eo comm | grep -i <tên>)
+#   cs2             -> Counter-Strike 2 (bản Linux native)
+#   SilverPalaceCli -> SilverPalaceClient-Win64-Shipping.exe (game thật)
+#   SilverPalaceLau -> SilverPalaceLauncherGlobal.exe (launcher)
+# Ngoài ra: MỌI game/app mở qua Steam (kể cả shortcut non-Steam) đều chạy dưới
+# "reaper SteamLaunch AppId=..." -> cũng tắt hình nền (STEAM_GAME).
+GAMES='cs2|SilverPalaceCli'
+LAUNCHERS='SilverPalaceLau'
+INTERVAL=3
+STEAM_GAME='reaper SteamLaunch AppId='
+
+# Chỉ chạy 1 bản
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/gamewall-watch.lock"
+flock -n 9 || exit 0
+
+# Đóng mọi cửa sổ có class đúng là "steam" (cửa sổ chính, Friends...).
+# Cửa sổ game chạy qua Steam có class khác (steam_app_...) nên không bị đụng.
+hide_steam() {
+    hyprctl clients -j | python3 -I -c '
+import json, sys
+for c in json.load(sys.stdin):
+    if c["class"] == "steam":
+        print(c["address"])
+' | while read -r addr; do
+        hyprctl dispatch "hl.dsp.window.close({ window = \"address:$addr\" })" >/dev/null
+    done
+}
+
+paused=0
+gaming=0
+launcher_seen=0
+while :; do
+    if pgrep -x "$GAMES" >/dev/null || pgrep -f "$STEAM_GAME" >/dev/null; then
+        pkill -x mpvpaper && paused=1
+        if [ "$gaming" = 0 ]; then
+            gaming=1
+        fi
+    elif [ "$gaming" = 1 ]; then
+        gaming=0
+    fi
+    if [ "$gaming" = 0 ] && [ "$paused" = 1 ]; then
+        paused=0
+        # 9>&- : không cho mpvpaper thừa hưởng file khoá (nếu không, chạy lại script sẽ bị chặn)
+        fish -c 'wall restore' >/dev/null 2>&1 9>&-
+    fi
+
+    # 2. Launcher vừa mở (chỉ đóng Steam 1 lần mỗi lần mở launcher,
+    #    nên mày vẫn mở lại Steam từ khay được khi launcher đang chạy)
+    if pgrep -x "$LAUNCHERS" >/dev/null; then
+        if [ "$launcher_seen" = 0 ]; then
+            launcher_seen=1
+            sleep 2   # đợi cửa sổ launcher hiện hẳn
+            hide_steam
+        fi
+    else
+        launcher_seen=0
+    fi
+
+    sleep "$INTERVAL"
+done
